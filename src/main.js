@@ -149,7 +149,11 @@ function secretFor(p) {
   return secrets.get(key);
 }
 const shortLink = (p) => { const s = secretFor(p); return baseUrl() + '#k-' + s.id + s.k; };
-const linkFor = (p) => (adminState.mode === 'court' ? shortLink(p) : longLink(p));
+// Liens courts seulement sur l'appareil connecté à GitHub (sinon personne ne pourrait publier cadeaux.json) :
+// ailleurs, l'atelier passe tout seul en liens autonomes, qui marchent sans rien publier.
+const modeNow = () => (ghConf.token ? adminState.mode : 'long');
+const ghSetup = () => location.hash === '#github';
+const linkFor = (p) => (modeNow() === 'court' ? shortLink(p) : longLink(p));
 async function buildVault(pairs) {
   const vault = {};
   for (const p of pairs) { const s = secretFor(p); vault[s.id] = await seal(bytesFor(p), s.k); }
@@ -187,7 +191,7 @@ function renderPub() {
   el.dataset.s = pub.state;
 }
 function schedulePublish(pairs, now = false) {
-  if (adminState.mode !== 'court' || !ghConf.token || !pairs.length) return;
+  if (modeNow() !== 'court' || !pairs.length) return;
   clearTimeout(pub.timer);
   pub.timer = setTimeout(() => runPublish(pairs), now ? 0 : 5000);
 }
@@ -215,7 +219,7 @@ async function runPublish(pairs, force = false) {
   }
 }
 function markDirty(pairs) {
-  if (adminState.mode !== 'court' || !ghConf.token || !pairs.length) return;
+  if (modeNow() !== 'court' || !pairs.length) return;
   fingerprint(pairs).then((fp) => { if (fp !== ghConf.last && !pub.busy) { pub.state = 'wait'; renderPub(); schedulePublish(pairs); } });
 }
 
@@ -317,23 +321,23 @@ function renderPeople(parsed) {
 }
 
 function renderLinks(parsed) {
-  const el = $('#links'), court = adminState.mode === 'court';
+  const el = $('#links'), court = modeNow() === 'court', linked = !!ghConf.token;
   if (parsed.errors.length || !parsed.pairs.length) { el.innerHTML = `<p class="empty">${parsed.errors.length ? 'Corrigez la carte pour faire apparaître les liens.' : 'Les liens apparaîtront ici.'}</p>`; return; }
   const rows = parsed.pairs.map((p) => ({ p, url: linkFor(p) }));
   lastLens = rows.map((r) => ({ n: r.url.length, ph: thumbs.has(norm(r.p.r) + '|' + adminState.quality) }));
   const lenTxt = (n) => (court ? 'lien court chiffré' : n <= 3000 ? 'lien autonome court' : n <= 6500 ? 'lien autonome moyen (photo)' : 'lien autonome long (photo)') + ' · ' + n.toLocaleString('fr-FR') + ' caractères';
-  el.innerHTML = `<div class="seg" id="mode" role="group" aria-label="Type de lien">
+  el.innerHTML = `${linked ? `<div class="seg" id="mode" role="group" aria-label="Type de lien">
       <button type="button" class="btn ghost small${court ? ' on' : ''}" data-m="court">Liens courts chiffrés</button>
-      <button type="button" class="btn ghost small${court ? '' : ' on'}" data-m="long">Liens autonomes (longs)</button></div>
-    ${court ? (ghConf.token ? `<div class="notice pubbox"><b>Publication automatique</b> · dépôt <code>${esc(ghConf.repo)}</code><br><span id="pub" class="pubstate"></span></div>
-      <div class="row"><button class="btn ghost small" id="pubnow">Republier maintenant</button><button class="btn ghost small" id="dl">Télécharger cadeaux.json</button><button class="btn ghost small" id="ghoff">Déconnecter GitHub</button></div>`
-      : `<div class="notice"><b>Une seule fois : connecter GitHub.</b> L'atelier publiera ensuite <code>cadeaux.json</code> tout seul à chaque changement, sans téléchargement.
+      <button type="button" class="btn ghost small${court ? '' : ' on'}" data-m="long">Liens autonomes (longs)</button></div>` : ''}
+    ${ghSetup() && !linked ? `<div class="notice"><b>Une seule fois : connecter GitHub.</b> L'atelier publiera ensuite <code>cadeaux.json</code> tout seul à chaque changement, sans téléchargement.
         <ol class="steps"><li>Créer un jeton sur <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a> (type « Fine-grained »).</li>
         <li>« Repository access » : <i>Only select repositories</i> → le dépôt de l'appli. « Permissions » → <i>Contents</i> : <i>Read and write</i>. Expiration : après l'échange des cadeaux.</li>
         <li>Coller le jeton ci-dessous. Il reste dans ce navigateur, sur cet appareil.</li></ol></div>
       <label class="field">Dépôt GitHub<input id="ghrepo" type="text" spellcheck="false" value="${esc(ghConf.repo)}"></label>
       <label class="field">Jeton GitHub<input id="ghtok" type="password" spellcheck="false" autocomplete="off" placeholder="github_pat_…"></label>
-      <div class="row"><button class="btn small" id="ghon">Connecter GitHub</button><button class="btn ghost small" id="dl">Télécharger cadeaux.json (sans connexion)</button><span id="ghmsg" class="status"></span></div>`)
+      <div class="row"><button class="btn small" id="ghon">Connecter GitHub</button><button class="btn ghost small" id="dl">Télécharger cadeaux.json (sans connexion)</button><span id="ghmsg" class="status"></span></div>` : ''}
+    ${court ? `<div class="notice pubbox"><b>Publication automatique</b> · dépôt <code>${esc(ghConf.repo)}</code><br><span id="pub" class="pubstate"></span></div>
+      <div class="row"><button class="btn ghost small" id="pubnow">Republier maintenant</button><button class="btn ghost small" id="dl">Télécharger cadeaux.json</button><button class="btn ghost small" id="ghoff">Déconnecter GitHub</button></div>`
       : '<p class="hint">Ces liens contiennent toutes leurs données : aucun fichier à publier, mais ils sont longs (mail ou Teams, pas SMS).</p>'}
     <div class="row"><button class="btn small" id="all">Copier tous les liens</button></div>
   <ul class="links">${rows.map((r, i) => `<li><div><b>${esc(r.p.g)}</b><small>${lenTxt(r.url.length)}</small></div>
@@ -345,7 +349,7 @@ function renderLinks(parsed) {
     const msg = $('#ghmsg'); if (!token || !/^[\w.-]+\/[\w.-]+$/.test(repo)) { msg.textContent = 'Renseignez le dépôt (compte/depot) et le jeton.'; return; }
     msg.textContent = 'Vérification…';
     try { ghConf.branch = await checkRepo(token, repo); } catch (e) { msg.textContent = 'Connexion refusée : ' + explain(e); return; }
-    Object.assign(ghConf, { token, repo, last: '' }); saveGh(); renderLinks(parsed); schedulePublish(parsed.pairs, true);
+    Object.assign(ghConf, { token, repo, last: '' }); saveGh(); adminState.mode = 'court'; saveAtelier(); history.replaceState(null, '', location.pathname + location.search); renderLinks(parsed); schedulePublish(parsed.pairs, true); toast('GitHub connecté sur cet appareil.');
   });
   const off = $('#ghoff'); if (off) off.addEventListener('click', () => { Object.assign(ghConf, { token: '', last: '' }); saveGh(); pub.run++; pub.state = 'idle'; renderLinks(parsed); toast('GitHub déconnecté de cet appareil.'); });
   const now = $('#pubnow'); if (now) now.addEventListener('click', () => { clearTimeout(pub.timer); runPublish(parsed.pairs, true); });
