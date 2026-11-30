@@ -1,6 +1,7 @@
 import { createStage } from './stage.js';
 import colasLogo from './assets/colas.png';
 import { seal, open as unseal, randomToken, ID_LEN, KEY_LEN } from './vault.js';
+import { defaultRepo, checkRepo, publishFile, waitOnline, explain } from './publish.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -154,6 +155,70 @@ async function buildVault(pairs) {
   for (const p of pairs) { const s = secretFor(p); vault[s.id] = await seal(bytesFor(p), s.k); }
   return JSON.stringify(vault);
 }
+/* ---------- Publication automatique de cadeaux.json ----------
+   Une fois GitHub connecté, chaque changement (duo, photo, règle, qualité) est publié tout seul
+   quelques secondes après la dernière modification, puis l'atelier vérifie que le site est à jour. */
+const GH_STORE = 'santa-magica-github-v1';
+const ghConf = { token: '', repo: defaultRepo(), branch: 'main', last: '' };
+try { Object.assign(ghConf, JSON.parse(localStorage.getItem(GH_STORE) || '{}')); } catch (e) {}
+const saveGh = () => { try { localStorage.setItem(GH_STORE, JSON.stringify(ghConf)); } catch (e) {} };
+const pub = { state: ghConf.last ? 'online' : 'idle', msg: '', at: '', busy: false, again: null, timer: 0, run: 0 };
+const hhmm = () => new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+// Empreinte des données en clair : change seulement si un duo, une photo ou une règle change
+async function fingerprint(pairs) {
+  const chunks = pairs.flatMap((p) => [new TextEncoder().encode('|' + secretFor(p).id + ':'), bytesFor(p)]);
+  const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0)); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const h = await crypto.subtle.digest('SHA-256', all);
+  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function renderPub() {
+  const el = $('#pub'); if (!el) return;
+  const T = {
+    idle: 'Pas encore publié.',
+    wait: 'Modification détectée : publication dans quelques secondes…',
+    send: 'Envoi de cadeaux.json sur GitHub…',
+    build: 'Envoyé. Mise en ligne par GitHub Pages en cours (1 à 3 min)…',
+    online: `Liens en ligne${pub.at ? ' depuis ' + pub.at : ''} : vous pouvez les envoyer.`,
+    slow: 'Envoyé sur GitHub, mais le site n’est pas encore à jour. Regardez l’onglet Actions du dépôt.',
+    error: 'Publication impossible : ' + pub.msg,
+  };
+  el.textContent = T[pub.state] || '';
+  el.dataset.s = pub.state;
+}
+function schedulePublish(pairs, now = false) {
+  if (adminState.mode !== 'court' || !ghConf.token || !pairs.length) return;
+  clearTimeout(pub.timer);
+  pub.timer = setTimeout(() => runPublish(pairs), now ? 0 : 5000);
+}
+async function runPublish(pairs, force = false) {
+  if (pub.busy) { pub.again = pairs; return; }
+  pub.busy = true; const run = ++pub.run;
+  try {
+    const fp = await fingerprint(pairs);
+    if (!force && fp === ghConf.last) { if (pub.state !== 'build') { pub.state = 'online'; renderPub(); } return; }
+    pub.state = 'send'; renderPub();
+    const text = await buildVault(pairs);
+    await publishFile({ token: ghConf.token, repo: ghConf.repo, branch: ghConf.branch, path: 'cadeaux.json', text, message: `Mise à jour des cadeaux (${pairs.length} duos)` });
+    ghConf.last = fp; saveGh();
+    pub.state = 'build'; renderPub();
+    pub.busy = false;
+    const ok = await waitOnline(new URL('cadeaux.json', baseUrl()).href, text, { stop: () => run !== pub.run });
+    if (run !== pub.run) return;
+    pub.state = ok ? 'online' : 'slow'; if (ok) pub.at = hhmm(); renderPub();
+    if (ok) toast('Les liens sont en ligne.');
+  } catch (e) {
+    pub.state = 'error'; pub.msg = explain(e); renderPub();
+  } finally {
+    pub.busy = false;
+    if (pub.again) { const p = pub.again; pub.again = null; runPublish(p); }
+  }
+}
+function markDirty(pairs) {
+  if (adminState.mode !== 'court' || !ghConf.token || !pairs.length) return;
+  fingerprint(pairs).then((fp) => { if (fp !== ghConf.last && !pub.busy) { pub.state = 'wait'; renderPub(); schedulePublish(pairs); } });
+}
+
 function downloadText(name, text) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -260,14 +325,32 @@ function renderLinks(parsed) {
   el.innerHTML = `<div class="seg" id="mode" role="group" aria-label="Type de lien">
       <button type="button" class="btn ghost small${court ? ' on' : ''}" data-m="court">Liens courts chiffrés</button>
       <button type="button" class="btn ghost small${court ? '' : ' on'}" data-m="long">Liens autonomes (longs)</button></div>
-    ${court ? `<div class="notice"><b>Avant d'envoyer les liens :</b> téléchargez <code>cadeaux.json</code> ci-dessous, ajoutez-le à la racine du dépôt GitHub (à côté de <code>build.mjs</code>), puis attendez la fin de la publication (onglet Actions). Les liens courts ne fonctionnent qu'après cette étape. Refaites-la si vous changez une photo, une règle ou un duo.</div>
-      <div class="row"><button class="btn small" id="dl">Télécharger cadeaux.json</button></div>` : '<p class="hint">Ces liens contiennent toutes leurs données : aucun fichier à publier, mais ils sont longs (mail ou Teams, pas SMS).</p>'}
+    ${court ? (ghConf.token ? `<div class="notice pubbox"><b>Publication automatique</b> · dépôt <code>${esc(ghConf.repo)}</code><br><span id="pub" class="pubstate"></span></div>
+      <div class="row"><button class="btn ghost small" id="pubnow">Republier maintenant</button><button class="btn ghost small" id="dl">Télécharger cadeaux.json</button><button class="btn ghost small" id="ghoff">Déconnecter GitHub</button></div>`
+      : `<div class="notice"><b>Une seule fois : connecter GitHub.</b> L'atelier publiera ensuite <code>cadeaux.json</code> tout seul à chaque changement, sans téléchargement.
+        <ol class="steps"><li>Créer un jeton sur <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a> (type « Fine-grained »).</li>
+        <li>« Repository access » : <i>Only select repositories</i> → le dépôt de l'appli. « Permissions » → <i>Contents</i> : <i>Read and write</i>. Expiration : après l'échange des cadeaux.</li>
+        <li>Coller le jeton ci-dessous. Il reste dans ce navigateur, sur cet appareil.</li></ol></div>
+      <label class="field">Dépôt GitHub<input id="ghrepo" type="text" spellcheck="false" value="${esc(ghConf.repo)}"></label>
+      <label class="field">Jeton GitHub<input id="ghtok" type="password" spellcheck="false" autocomplete="off" placeholder="github_pat_…"></label>
+      <div class="row"><button class="btn small" id="ghon">Connecter GitHub</button><button class="btn ghost small" id="dl">Télécharger cadeaux.json (sans connexion)</button><span id="ghmsg" class="status"></span></div>`)
+      : '<p class="hint">Ces liens contiennent toutes leurs données : aucun fichier à publier, mais ils sont longs (mail ou Teams, pas SMS).</p>'}
     <div class="row"><button class="btn small" id="all">Copier tous les liens</button></div>
   <ul class="links">${rows.map((r, i) => `<li><div><b>${esc(r.p.g)}</b><small>${lenTxt(r.url.length)}</small></div>
     <div class="acts"><button class="btn small" data-c="${i}">Copier le lien</button><button class="btn ghost small" data-v="${i}">Aperçu</button></div></li>`).join('')}</ul>`;
   el.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => { adminState.mode = b.dataset.m; renderLinks(parsed); saveAtelier(); }));
   const dl = $('#dl'); if (dl) dl.addEventListener('click', async () => { downloadText('cadeaux.json', await buildVault(parsed.pairs)); toast('cadeaux.json téléchargé : à ajouter au dépôt GitHub.'); });
-  el.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', async () => { const r = rows[+b.dataset.c]; await copyText(r.url); toast(`Lien copié — à envoyer en privé à ${first(r.p.g)}`); }));
+  const on = $('#ghon'); if (on) on.addEventListener('click', async () => {
+    const token = $('#ghtok').value.trim(), repo = $('#ghrepo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\/+$/, '');
+    const msg = $('#ghmsg'); if (!token || !/^[\w.-]+\/[\w.-]+$/.test(repo)) { msg.textContent = 'Renseignez le dépôt (compte/depot) et le jeton.'; return; }
+    msg.textContent = 'Vérification…';
+    try { ghConf.branch = await checkRepo(token, repo); } catch (e) { msg.textContent = 'Connexion refusée : ' + explain(e); return; }
+    Object.assign(ghConf, { token, repo, last: '' }); saveGh(); renderLinks(parsed); schedulePublish(parsed.pairs, true);
+  });
+  const off = $('#ghoff'); if (off) off.addEventListener('click', () => { Object.assign(ghConf, { token: '', last: '' }); saveGh(); pub.run++; pub.state = 'idle'; renderLinks(parsed); toast('GitHub déconnecté de cet appareil.'); });
+  const now = $('#pubnow'); if (now) now.addEventListener('click', () => { clearTimeout(pub.timer); runPublish(parsed.pairs, true); });
+  if (court && ghConf.token) { renderPub(); markDirty(parsed.pairs); }
+  el.querySelectorAll('[data-c]').forEach((b) => b.addEventListener('click', async () => { const r = rows[+b.dataset.c]; await copyText(r.url); toast(court && ghConf.token && pub.state !== 'online' ? `Lien copié, mais attendez « Liens en ligne » avant de l'envoyer à ${first(r.p.g)}` : `Lien copié — à envoyer en privé à ${first(r.p.g)}`); }));
   el.querySelectorAll('[data-v]').forEach((b) => b.addEventListener('click', () => { fromAdminFlag = true; location.hash = longLink(rows[+b.dataset.v].p).split('#')[1]; }));
   $('#all').addEventListener('click', async () => { await copyText(rows.map((r) => `${r.p.g} : ${r.url}`).join('\n')); toast('Tous les liens sont copiés (un par ligne).'); });
 }
@@ -336,8 +419,11 @@ function renderReveal(data) {
 }
 
 /* ---------- Routage ---------- */
-const errorPage = (msg) => { document.body.className = ''; app.innerHTML = `${brand()}<main class="admin"><section class="paper"><h2>Ce lien est incomplet</h2><p>${msg}</p><a class="btn" href="#">Aller à l'atelier</a></section></main>`; };
+const errorPage = (msg, title = 'Ce lien est incomplet') => { document.body.className = ''; app.innerHTML = `${brand()}<main class="admin"><section class="paper"><h2>${title}</h2><p>${msg}</p><a class="btn" href="#">Aller à l'atelier</a></section></main>`; };
 let routeSeq = 0;
+async function readVault(url, id) {
+  try { const res = await fetch(url, { cache: 'no-cache' }); if (!res.ok) return null; return (await res.json())[id] || null; } catch (e) { return null; }
+}
 async function route() {
   const my = ++routeSeq;
   if (stage) { stage.dispose(); stage = null; }
@@ -348,9 +434,10 @@ async function route() {
       if (m[1] === 'k') {
         document.body.className = 'is-reveal'; app.innerHTML = `${brand()}<main class="admin"><p class="empty">Le Père Noël prépare ta surprise…</p></main>`;
         const id = m[2].slice(0, ID_LEN), secret = m[2].slice(ID_LEN);
-        const res = await fetch(new URL('cadeaux.json', location.href.split('#')[0]), { cache: 'no-cache' });
-        const vault = await res.json();
-        data = unpack(await unseal(vault[id], secret));
+        let sealed = await readVault(new URL('cadeaux.json', location.href.split('#')[0]).href, id);
+        if (!sealed) sealed = await readVault(`https://raw.githubusercontent.com/${defaultRepo()}/main/cadeaux.json?v=${Date.now()}`, id);
+        if (!sealed) { if (my === routeSeq) errorPage("Le Père Noël n'a pas encore livré ce lien. Réessayez dans quelques minutes.", 'Encore un peu de patience'); return; }
+        data = unpack(await unseal(sealed, secret));
       } else data = unpack(m[1] === 't' ? fromB62(m[2]) : fromB36(m[2]));
     } catch (e) {}
     if (my !== routeSeq) return;
