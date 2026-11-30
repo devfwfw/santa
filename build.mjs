@@ -5,6 +5,8 @@ import fs from 'node:fs';
 
 const b64 = (p) => fs.readFileSync(p).toString('base64');
 const base = process.argv[2] || process.env.BASE_URL || '';
+// Dépôt GitHub (compte/depot) : fourni automatiquement par GitHub Actions, sert à la publication de cadeaux.json
+const repo = process.env.GITHUB_REPOSITORY || '';
 
 const bundle = await build({ entryPoints: ['src/main.js'], bundle: true, minify: true, format: 'iife', write: false, loader: { '.png': 'dataurl', '.jpg': 'dataurl' }, logLevel: 'warning' });
 const js = bundle.outputFiles[0].text.replace(/<\/script>/g, '<\\/script>');
@@ -21,7 +23,7 @@ fonts += `@font-face{font-family:'Fredoka';font-weight:600;font-style:normal;fon
 const html = fs.readFileSync('template.html', 'utf8')
   .replace('/*FONTS*/', () => fonts)
   .replace('/*SCRIPT*/', () => js)
-  .replace('/*BASE*/', () => (base ? `window.__BASE_URL__=${JSON.stringify(base)};` : ''));
+  .replace('/*BASE*/', () => (base ? `window.__BASE_URL__=${JSON.stringify(base)};` : '') + (repo ? `window.__REPO__=${JSON.stringify(repo)};` : ''));
 fs.mkdirSync('dist', { recursive: true });
 fs.writeFileSync('dist/index.html', html);
 if (fs.existsSync('cadeaux.json')) { fs.copyFileSync('cadeaux.json', 'dist/cadeaux.json'); console.log('dist/cadeaux.json copié'); }
