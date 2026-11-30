@@ -10,7 +10,7 @@ Prototype : tout est contenu dans les liens, aucun serveur ni base de données.
 1. Ouvrir l'atelier (la page sans lien personnel).
 2. Coller la carte des duos, une ligne par duo : `Celui qui offre > Celui qui reçoit`.
 3. Facultatif : ajouter les règles du jeu (affichées au clic sur le bouton « i ») et la photo de chaque personne qui reçoit.
-4. Choisir le type de lien (court chiffré par défaut), télécharger `cadeaux.json` et l'ajouter à la racine du dépôt (voir ci-dessous).
+4. Choisir le type de lien (court chiffré par défaut). Avec GitHub connecté, `cadeaux.json` est publié automatiquement (voir ci-dessous).
 5. Copier le lien de chaque collègue et le lui envoyer en privé.
 
 Chaque lien ne révèle que la personne à offrir.
@@ -19,11 +19,26 @@ Chaque lien ne révèle que la personne à offrir.
 
 Le lien ne contient qu'un identifiant et une clé (environ 30 caractères : `#k-…`). Les données de chaque personne (nom, photo, règles) sont chiffrées en AES-GCM avec la clé de son lien et rangées dans `cadeaux.json`, publié avec le site. Le fichier est illisible sans le lien. Les identifiants et clés sont générés une fois et gardés dans le navigateur de l'organisateur : les liens ne changent pas quand on modifie la carte.
 
-1. Dans l'atelier, laisser « Liens courts chiffrés », puis cliquer sur « Télécharger cadeaux.json ».
+### Publication automatique (recommandé)
+
+À faire une seule fois, sur l'appareil de l'organisatrice :
+
+1. Créer un jeton GitHub « Fine-grained » sur https://github.com/settings/personal-access-tokens/new : accès limité au dépôt de l'appli, permission *Contents* en *Read and write*, expiration après l'échange des cadeaux.
+2. Dans l'atelier, étape 04, coller le jeton et cliquer sur « Connecter GitHub ».
+
+Ensuite, `cadeaux.json` se publie tout seul : quelques secondes après chaque changement (duo, photo, règle, qualité), l'atelier l'envoie dans le dépôt, ce qui relance le workflow GitHub Pages. L'atelier vérifie le site et affiche « Liens en ligne » quand on peut envoyer les liens (1 à 3 minutes). S'il n'y a rien de nouveau, rien n'est envoyé.
+
+Le jeton reste dans le navigateur de l'organisatrice (bouton « Déconnecter GitHub » pour l'effacer). Les commits sont faits au nom du compte qui a créé le jeton.
+
+Si un collègue ouvre son lien avant la fin de la mise en ligne, l'appli lit le fichier directement dans le dépôt ; sinon elle affiche « Encore un peu de patience ».
+
+### Sans connexion GitHub
+
+1. Cliquer sur « Télécharger cadeaux.json ».
 2. Ajouter ce fichier à la racine du dépôt (à côté de `build.mjs`) et valider : `build.mjs` le copie dans le site.
 3. Attendre la fin de la publication, puis envoyer les liens.
 
-Refaire les étapes 1 à 3 si une photo, une règle ou un duo change. Les liens autonomes `#t-…` et `#s-…` fonctionnent toujours sans fichier.
+Sans connexion, refaire les étapes 1 à 3 si une photo, une règle ou un duo change. Les liens autonomes `#t-…` et `#s-…` fonctionnent toujours sans fichier.
 
 ## Lancer en local
 
@@ -38,6 +53,7 @@ Pour figer l'adresse utilisée dans les liens (par exemple l'adresse d'hébergem
 ## Structure
 
 - `src/stage.js` : scène 3D (three.js) avec le Père Noël, la forêt, les étincelles et le tourbillon de neige.
+- `src/publish.js` : publication automatique de `cadeaux.json` avec l'API GitHub.
 - `src/main.js` : atelier de l'organisateur, encodage des liens, page de révélation, panneau des règles.
 - `template.html` : styles (bleu nuit, palette Père Noël, polices) et squelette de la page.
 - `build.mjs` : assemble tout dans `dist/index.html`.
@@ -63,4 +79,3 @@ Pour rester proche d'un rendu « script » même si la police ne se charge pas, 
 - Stocker les duos côté serveur avec des liens courts, plus sûrs et sans limite de taille. (Si disponibilitée azure est mise en place) 
 - Remplir les règles du jeu.
 - Père Noël plus détaillé (modèle 3D libre de droits). a ameliorer dès que possible
-  
